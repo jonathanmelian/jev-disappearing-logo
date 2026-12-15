@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The disappearing logo · Jev</title>
+<style>
+  :root { color-scheme:light dark; --ink:var(--foreground,CanvasText); --line:var(--border,light-dark(#cfd2d6,#46474a)) }
+  body { margin:0 auto; max-width:1100px; font:14px system-ui,sans-serif; color:var(--ink) }
+  canvas { display:block; width:100%; border-radius:var(--radius,14px) }
+  nav, header { display:flex; gap:12px; align-items:center; margin-top:12px }
+  button, select { border:1px solid var(--line); padding:8px 12px; min-width:86px; font:inherit;
+    font-weight:550; border-radius:8px; color:inherit; background:transparent; cursor:pointer }
+  button:hover, select:hover { background:var(--secondary,light-dark(#eee,#303030)) }
+  option { color:CanvasText; background:Canvas }
+  select:disabled { cursor:default }
+  header label { display:grid; gap:5px; min-width:0; font-size:13px }
+  header label:first-child { flex:1 }
+  header select { width:100% }
+  details { margin:14px 0; padding-top:12px; border-top:1px solid var(--line); line-height:1.5 }
+  summary { cursor:pointer; font-weight:600 }
+  p { margin:8px 0 }
+  #command { display:block; font-size:13px; overflow-wrap:anywhere }
+  input { min-width:0; flex:1; accent-color:var(--primary,light-dark(#225938,#91faa7)) }
+  #toggle { min-width:122px }
+  @media(max-width:500px) { nav{gap:5px} button,select{font-size:12px;min-width:60px;padding:8px 5px} #toggle{min-width:88px} }
+  @media(max-width:530px) {
+    header {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    header label:first-child {grid-column:span 2}
+  }
+</style>
+<canvas width="1200" height="675" role="img" aria-label="Recorded Jev search"></canvas>
+<header>
+  <label>Clues sent to Jev<select id="mode"></select></label>
+  <label>Puzzle pieces<select id="tiles"></select></label>
+  <label>Candidates<select id="candidates"></select></label>
+</header>
+<nav>
+  <button id="play">Play</button>
+  <input type="range" id="seek" min="0" step="1" aria-label="Search timeline" value="0">
+  <button id="toggle">Hide pick</button>
+</nav>
+<details>
+  <summary id="info">What Jev received</summary>
+  <p id="prompt"></p>
+  <p id="method"></p>
+  <p>We tried five ways to describe the target using 36 pieces and five positions on the same puzzle.
+    We prefer text. The name and description found it 5/5 times with 95.7% mean box overlap.
+    Adding the image gave the tightest fit at 97.7%. The name alone and image alone each missed all five.
+    With the image and “ignore color”, keeping six candidates instead of two improved the result from 4/5 to 5/5.</p>
+  <p>These menus show saved runs. A fresh search with the settings below uses the Jev API.</p>
+  <code id="command"></code>
+</details>
+<script src="replay.js"></script>
+<script>
+const $ = id => document.getElementById(id)
+const ctx = document.querySelector('canvas').getContext('2d')
+const photo = new Image(), logo = new Image()
+photo.src = 'puzzle.jpg'
+logo.src = 'logo.png'
+const mint = '#9affb3', gold = '#ffc374', white = '#fafafa', gray = '#ababb6'
+const whole = [0,0,1671,941], frames = []
+let replay, duration, proof, hidden
+const recordings = Object.values(runs.replays)
+const modes = new Map(recordings.map(r=>[r.mode, r.label]))
+const unique = values => [...new Set(values)].sort((a,b)=>a-b)
+function options(id, values, preferred) {
+  const menu = $(id)
+  menu.replaceChildren(...values.map(v=>new Option(modes.get(v) || v,v)))
+  if (values.includes(preferred)) menu.value = preferred
+  menu.disabled = values.length === 1
+  return menu.value
+}
+function add(ms, view, score, title, note, box, covered = false) {
+  frames.push({start:duration, view, score, title, note, box, covered})
+  duration += ms
+}
+
+// Only offer settings with an actual recording. The API runs in Python.
+function selectRun() {
+  const available = recordings.filter(r=>r.mode===$('mode').value)
+  const count = Number(options('tiles',unique(available.map(r=>r.tiles.length)),Number($('tiles').value)))
+  const sizes = available.filter(r=>r.tiles.length===count)
+  const k = Number(options('candidates',unique(sizes.map(r=>r.candidates)),Number($('candidates').value)))
+  replay = sizes.find(r=>r.candidates===k)
+  $('info').textContent = 'What Jev received · '+replay.calls+' requests'
+  $('prompt').textContent = '“'+replay.prompt+'”'
+  $('method').textContent = 'The scan sent two overlapping puzzle crops at a time' +
+    (replay.reference ? ' with the reference logo' : ' without a reference image') +
+    '. Images went in JSON as Base64 PNGs. Jev scored the top '+k+
+    (k===1?' candidate':' candidates')+' over three zoom rounds, testing patches alone and covered. A score drop can happen even for a wrong pick.'
+  $('command').textContent = 'python solve.py --mode '+replay.mode+' --tiles '+count+' --candidates '+k
+  frames.length = duration = 0
+  const intro = [count+' overlapping crops', 'Two per request as|Base64 PNGs in JSON.']
+  replay.tiles.forEach((tile,i) => add(155, whole, replay.scores[i], ...intro, tile))
+  add(1250, whole, replay.scores[replay.tile], 'Zoom in',
+      k===1?'Follow the top crop.':'Follow the winning path|among the top '+k+' crops.', replay.tiles[replay.tile])
+  replay.rounds.forEach(({view,base,tests,best},i) => {
+    add(440, view, base, 'Pass '+(i+1)+' of 3', 'Check the full tile|before masking it.')
+    for (const [patch,score] of tests)
+      add(220, view, score, 'Pass '+(i+1)+' of 3', 'Cover one area.|Can Jev still see it?', patch, true)
+    const [patch,,alone] = tests[best]
+    const [l,t,r,b] = patch, dx=.08*(r-l), dy=.08*(b-t)
+    const close = [Math.max(0,l-dx),Math.max(0,t-dy),Math.min(1671,r+dx),Math.min(941,b+dy)]
+    add(830, close, alone, 'Check the patch', 'Score the best patch|on its own.', patch)
+  })
+  proof = duration
+  add(1700,replay.view,replay.visible,'Jev’s pick','Now cover just|this symbol.',replay.box)
+  hidden = duration
+  add(2100,replay.view,replay.hidden,'Pick covered','Same crop. Only the|pick is hidden.',replay.mask,true)
+  const verdict = replay.hit===true?'Logo found':replay.hit===false?'Wrong symbol':'Final pick'
+  const note = replay.hit===false?'The score fell even|for this decoy.':'Uncover the symbol.|The score returns.'
+  add(2300,replay.view,replay.visible,verdict,note,replay.box)
+  $('seek').max = duration
+  ctx.canvas.setAttribute('aria-label', `${replay.label}. ${count} pieces. ${k} candidates. ${verdict}. Visible ${percent(replay.visible)}, covered ${percent(replay.hidden)}.`)
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  jump(reduced ? duration : 0)
+  if (!reduced) play()
+}
+
+function text(str,x,y,size,color=white,weight=500,mono=false) {
+  ctx.fillStyle=color
+  ctx.font=weight+' '+size+'px '+(mono?'monospace':'Arial, sans-serif')
+  ctx.fillText(str,x,y)
+}
+function rect(x,y,w,h,color,r=0) {
+  ctx.fillStyle=color
+  ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.fill()
+}
+function meter(value,x,y,width,color) {
+  rect(x,y,width,12,'#38393f',6)
+  rect(x,y,width*value,12,color,6)
+}
+const percent = value => Math.round(100*value)+'%'
+function draw(ms) {
+  const f=frames.findLast(item=>item.start<=ms)
+  const [l,t,r,b]=f.view, color=f.covered?gold:mint
+  const zoom=Math.min(730/(r-l),506/(b-t))
+  const X=x=>402+(x-(l+r)/2)*zoom, Y=y=>371+(y-(t+b)/2)*zoom
+  rect(0,0,1200,675,'#101014')
+  text('The disappearing logo',36,65,43,white,700)
+  text('JEV  /  RECORDED RUN',909,58,21,gray,600,true)
+  ctx.save()
+  ctx.beginPath(); ctx.roundRect(36,96,732,545,15); ctx.clip()
+  ctx.drawImage(photo,X(0),Y(0),1671*zoom,941*zoom)
+  rect(36,96,732,545,'#08080ddb')
+  ctx.drawImage(photo,l,t,r-l,b-t,X(l),Y(t),(r-l)*zoom,(b-t)*zoom)
+  if (f.box) {
+    const [x,y,a,d] = f.box, w=(a-x)*zoom, h=(d-y)*zoom
+    if (f.covered) rect(X(x),Y(y),w,h,'#000')
+    ctx.lineWidth=4; ctx.strokeStyle=color
+    if (f.covered) ctx.setLineDash([12,8])
+    ctx.strokeRect(X(x),Y(y),w,h)
+  }
+  ctx.restore()
+  if(replay.reference) {
+    ctx.drawImage(logo,813,111,74,74)
+    text('Logo image',906,143,29,white,700)
+    const hint = {both:'Name + description',shape:'Ignore color',image:'No description'}
+    text(hint[replay.mode],906,174,22,gray)
+  } else {
+    text(replay.mode==='text'?'TypeSafe + description':'TypeSafe name only',813,143,28,white,700)
+    text('No reference image sent',813,178,23,gray)
+  }
+  text(f.title,813,245,32,white,700)
+  f.note.split('|').forEach((line,i)=>text(line,813,286+31*i,25,gray))
+  text('Jev presence score',813,384,23,gray)
+  text(percent(f.score),808,485,104,color,700)
+  meter(f.score,813,505,345,color)
+  if (ms>=hidden) {
+    text('Visible',813,569,22,gray)
+    text('Covered',1000,569,22,gray)
+    text(percent(replay.visible),813,617,38,mint,700)
+    text(percent(replay.hidden),1000,617,38,gold,700)
+  } else {
+    if(ms<proof && replay.mode==='text') {
+      text('Looking for a tall wireframe S',813,573,23,gray)
+      text('made of linked blocks.',813,604,23,gray)
+    } else text(ms<proof?'Searching…':'Checking the match…',813,591,23,gray)
+  }
+  $('seek').value=ms
+  $('toggle').textContent=ms>=hidden && ms<hidden+2100?'Reveal pick':'Hide pick'
+}
+let pos=0, timer=0
+function pause() {
+  cancelAnimationFrame(timer); timer=0
+  $('play').textContent=pos>=duration?'Replay':'Play'
+}
+function jump(ms) { pos=ms; pause(); draw(pos) }
+function play() {
+  if (timer) return pause()
+  if (pos>=duration) pos=0
+  const start=performance.now()-pos
+  $('play').textContent='Pause'
+  function tick(now) {
+    pos=Math.min(duration,Math.max(0,now-start))
+    draw(pos)
+    if(pos<duration) timer=requestAnimationFrame(tick)
+    else pause()
+  }
+  timer=requestAnimationFrame(tick)
+}
+Promise.all([photo.decode(),logo.decode()]).then(()=>{
+  const start = runs.replays[runs.selected]
+  options('mode',[...modes.keys()],start.mode)
+  options('tiles',[start.tiles.length],start.tiles.length)
+  options('candidates',[start.candidates],start.candidates)
+  for(const id of ['mode','tiles','candidates']) $(id).onchange=selectRun
+  $('play').onclick=play
+  $('seek').oninput=e=>jump(Number(e.target.value))
+  $('toggle').onclick=()=>jump(pos>=hidden && pos<hidden+2100?duration:hidden)
+  selectRun()
+})
+</script>
+</html>
